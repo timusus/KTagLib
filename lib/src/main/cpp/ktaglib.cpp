@@ -30,6 +30,9 @@
 #include <flac/flacproperties.h>
 #include <mpc/mpcproperties.h>
 #include <mpeg/mpegproperties.h>
+#include <mpeg/mpegfile.h>
+#include <mpeg/id3v2/id3v2tag.h>
+#include <mpeg/id3v2/frames/synchronizedlyricsframe.h>
 #include <ogg/opus/opusproperties.h>
 #include <ogg/speex/speexproperties.h>
 #include <ogg/vorbis/vorbisproperties.h>
@@ -225,6 +228,18 @@ jmethodID iteratorNextEntry;
 jclass globalArrayListClass;
 jmethodID arrayListInit;
 jmethodID addListElement;
+
+jclass globalSynchronizedLyricsClass;
+jmethodID synchronizedLyricsInit;
+jmethodID getLyricsLanguage;
+jmethodID getLyricsDescription;
+jmethodID getLyricsContentType;
+jmethodID getLyricsTimestampFormat;
+jmethodID getLyricsLines;
+jclass globalSynchronizedLyricLineClass;
+jmethodID synchronizedLyricLineInit;
+jmethodID getLineTimestamp;
+jmethodID getLineText;
 
 
 class DebugListener : public TagLib::DebugListener {
@@ -488,10 +503,27 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
         getListElement = findMethod(env, globalListClass, "get", "(I)Ljava/lang/Object;");
         getListSize = findMethod(env, globalListClass, "size", "()I");
 
+        globalSynchronizedLyricsClass = findGlobalClass(env, "com/simplecityapps/ktaglib/SynchronizedLyrics");
+        synchronizedLyricsInit = findMethod(env, globalSynchronizedLyricsClass, "<init>",
+                "(Ljava/lang/String;Ljava/lang/String;IILjava/util/List;)V");
+        getLyricsLanguage = findMethod(env, globalSynchronizedLyricsClass, "getLanguage", "()Ljava/lang/String;");
+        getLyricsDescription = findMethod(env, globalSynchronizedLyricsClass, "getDescription", "()Ljava/lang/String;");
+        getLyricsContentType = findMethod(env, globalSynchronizedLyricsClass, "getContentType", "()Lcom/simplecityapps/ktaglib/LyricsContentType;");
+        getLyricsTimestampFormat = findMethod(env, globalSynchronizedLyricsClass, "getTimestampFormat", "()Lcom/simplecityapps/ktaglib/LyricsTimestampFormat;");
+        getLyricsLines = findMethod(env, globalSynchronizedLyricsClass, "getLines", "()Ljava/util/List;");
+
+        globalSynchronizedLyricLineClass = findGlobalClass(env, "com/simplecityapps/ktaglib/SynchronizedLyricLine");
+        synchronizedLyricLineInit = findMethod(env, globalSynchronizedLyricLineClass, "<init>", "(JLjava/lang/String;)V");
+        getLineTimestamp = findMethod(env, globalSynchronizedLyricLineClass, "getTimestamp", "()J");
+        getLineText = findMethod(env, globalSynchronizedLyricLineClass, "getText", "()Ljava/lang/String;");
+
         const void *required[] = {
                 metadataInit, audioPropertiesInit, getIterator, iteratorHasNext, iteratorNextEntry,
                 hashMapInit, addProperty, getEntrySet, getPropertyKey, getPropertyValue,
                 arrayListInit, addListElement, getListElement, getListSize,
+                synchronizedLyricsInit, getLyricsLanguage, getLyricsDescription, getLyricsContentType,
+                getLyricsTimestampFormat, getLyricsLines, synchronizedLyricLineInit, getLineTimestamp,
+                getLineText,
         };
         for (const void *id : required) {
             if (id == nullptr) return JNI_ERR;
@@ -511,7 +543,8 @@ extern "C" JNIEXPORT void JNI_OnUnload(JavaVM *vm, void *reserved) {
 
     for (jclass globalClass : {globalMetadataClass, globalAudioPropertiesClass, globalHashMapClass,
                                globalMapEntryClass, globalIteratorClass, globalArrayListClass,
-                               globalMapClass, globalListClass, globalSetClass}) {
+                               globalMapClass, globalListClass, globalSetClass,
+                               globalSynchronizedLyricsClass, globalSynchronizedLyricLineClass}) {
         if (globalClass != nullptr) env->DeleteGlobalRef(globalClass);
     }
 
@@ -775,6 +808,158 @@ extern "C"
 JNIEXPORT jboolean JNICALL
 Java_com_simplecityapps_ktaglib_KTagLib_writeMetadata(JNIEnv *env, jclass clazz, jint file_descriptor, jobject properties, jstring filename) {
     return guarded(env, "writeMetadata", (jboolean) JNI_FALSE, [&] { return writeMetadata(env, file_descriptor, properties, filename); });
+}
+
+
+static jobject getSynchronizedLyrics(JNIEnv *env, jint file_descriptor, jstring filename) {
+    std::unique_ptr<TagLib::IOStream> stream = openStream(env, file_descriptor, filename, true);
+    if (!stream) return nullptr;
+
+    TagLib::MPEG::File file(stream.get(), false);
+    if (!file.isValid()) return nullptr;
+
+    TagLib::ID3v2::Tag *tag = file.ID3v2Tag(false);
+    LocalRef<jobject> result(env, env->NewObject(globalArrayListClass, arrayListInit, (jint) 0));
+    checkJni(env, "new synchronized lyrics list");
+    if (result.get() == nullptr) return nullptr;
+    if (tag == nullptr) return result.release();
+
+    const auto &frames = tag->frameList("SYLT");
+    for (TagLib::ID3v2::Frame *baseFrame : frames) {
+        auto *frame = dynamic_cast<TagLib::ID3v2::SynchronizedLyricsFrame *>(baseFrame);
+        if (frame == nullptr) continue;
+
+        const TagLib::ByteVector language = frame->language();
+        std::string languageText;
+        if (!language.isEmpty()) languageText.assign(language.data(), language.size());
+        LocalRef<jstring> jLanguage(env, env->NewStringUTF(languageText.c_str()));
+        checkJni(env, "SYLT language");
+        LocalRef<jstring> jDescription(env, toJString(env, frame->description()));
+
+        const auto entries = frame->synchedText();
+        LocalRef<jobject> jLines(env, env->NewObject(globalArrayListClass, arrayListInit, (jint) entries.size()));
+        checkJni(env, "new SYLT lines");
+        for (const auto &entry : entries) {
+            LocalRef<jstring> jText(env, toJString(env, entry.text));
+            LocalRef<jobject> jLine(env, env->NewObject(globalSynchronizedLyricLineClass,
+                    synchronizedLyricLineInit, static_cast<jlong>(entry.time), jText.get()));
+            checkJni(env, "new synchronized lyric line");
+            env->CallBooleanMethod(jLines.get(), addListElement, jLine.get());
+            checkJni(env, "add synchronized lyric line");
+        }
+
+        LocalRef<jobject> jLyrics(env, env->NewObject(globalSynchronizedLyricsClass, synchronizedLyricsInit,
+                jLanguage.get(), jDescription.get(), static_cast<jint>(frame->type()),
+                static_cast<jint>(frame->timestampFormat()), jLines.get()));
+        checkJni(env, "new synchronized lyrics");
+        env->CallBooleanMethod(result.get(), addListElement, jLyrics.get());
+        checkJni(env, "add synchronized lyrics");
+    }
+    return result.release();
+}
+
+static jboolean writeSynchronizedLyrics(JNIEnv *env, jint file_descriptor, jobject lyrics, jstring filename) {
+    if (lyrics == nullptr) return JNI_FALSE;
+
+    std::unique_ptr<TagLib::IOStream> stream = openStream(env, file_descriptor, filename, false);
+    if (!stream) return JNI_FALSE;
+
+    TagLib::MPEG::File file(stream.get(), false);
+    if (!file.isValid()) return JNI_FALSE;
+
+    LocalRef<jstring> jLanguage(env, (jstring) env->CallObjectMethod(lyrics, getLyricsLanguage));
+    checkJni(env, "SynchronizedLyrics.language");
+    LocalRef<jstring> jDescription(env, (jstring) env->CallObjectMethod(lyrics, getLyricsDescription));
+    checkJni(env, "SynchronizedLyrics.description");
+    LocalRef<jobject> jContentType(env, env->CallObjectMethod(lyrics, getLyricsContentType));
+    checkJni(env, "SynchronizedLyrics.contentType");
+    LocalRef<jobject> jTimestampFormat(env, env->CallObjectMethod(lyrics, getLyricsTimestampFormat));
+    checkJni(env, "SynchronizedLyrics.timestampFormat");
+    LocalRef<jobject> jLines(env, env->CallObjectMethod(lyrics, getLyricsLines));
+    checkJni(env, "SynchronizedLyrics.lines");
+    if (jLanguage.get() == nullptr || jDescription.get() == nullptr || jContentType.get() == nullptr ||
+        jTimestampFormat.get() == nullptr || jLines.get() == nullptr) return JNI_FALSE;
+
+    const TagLib::String language = toTagLibString(env, jLanguage.get());
+    const std::string languageUtf8 = language.to8Bit(true);
+    if (languageUtf8.size() != 3) return JNI_FALSE;
+    const TagLib::String description = toTagLibString(env, jDescription.get());
+
+    jclass contentTypeClass = env->GetObjectClass(jContentType.get());
+    checkJni(env, "content type class");
+    LocalRef<jclass> contentTypeClassRef(env, contentTypeClass);
+    jmethodID contentTypeValue = findMethod(env, contentTypeClass, "getId3Value", "()I");
+    if (contentTypeValue == nullptr) return JNI_FALSE;
+    const jint contentType = env->CallIntMethod(jContentType.get(), contentTypeValue);
+    checkJni(env, "content type value");
+
+    jclass timestampClass = env->GetObjectClass(jTimestampFormat.get());
+    checkJni(env, "timestamp format class");
+    LocalRef<jclass> timestampClassRef(env, timestampClass);
+    jmethodID timestampValue = findMethod(env, timestampClass, "getId3Value", "()I");
+    if (timestampValue == nullptr) return JNI_FALSE;
+    const jint timestampFormat = env->CallIntMethod(jTimestampFormat.get(), timestampValue);
+    checkJni(env, "timestamp format value");
+    if (contentType < TagLib::ID3v2::SynchronizedLyricsFrame::Other ||
+        contentType > TagLib::ID3v2::SynchronizedLyricsFrame::ImageUrls ||
+        timestampFormat < TagLib::ID3v2::SynchronizedLyricsFrame::Unknown ||
+        timestampFormat > TagLib::ID3v2::SynchronizedLyricsFrame::AbsoluteMilliseconds) return JNI_FALSE;
+
+    const jint lineCount = env->CallIntMethod(jLines.get(), getListSize);
+    checkJni(env, "SYLT lines size");
+    TagLib::ID3v2::SynchronizedLyricsFrame::SynchedTextList entries;
+    for (jint i = 0; i < lineCount; ++i) {
+        LocalRef<jobject> line(env, env->CallObjectMethod(jLines.get(), getListElement, i));
+        checkJni(env, "SYLT line");
+        if (line.get() == nullptr) return JNI_FALSE;
+        const jlong timestamp = env->CallLongMethod(line.get(), getLineTimestamp);
+        checkJni(env, "SYLT timestamp");
+        if (timestamp < 0 || static_cast<unsigned long long>(timestamp) > UINT_MAX) return JNI_FALSE;
+        LocalRef<jstring> text(env, (jstring) env->CallObjectMethod(line.get(), getLineText));
+        checkJni(env, "SYLT text");
+        if (text.get() == nullptr) return JNI_FALSE;
+        entries.append(TagLib::ID3v2::SynchronizedLyricsFrame::SynchedText(
+                static_cast<unsigned int>(timestamp), toTagLibString(env, text.get())));
+    }
+
+    TagLib::ID3v2::Tag *tag = file.ID3v2Tag(true);
+    if (tag == nullptr) return JNI_FALSE;
+
+    const TagLib::ByteVector languageBytes(languageUtf8.data(), static_cast<unsigned int>(languageUtf8.size()));
+    const auto existingFrames = tag->frameList("SYLT");
+    for (TagLib::ID3v2::Frame *baseFrame : existingFrames) {
+        auto *existing = dynamic_cast<TagLib::ID3v2::SynchronizedLyricsFrame *>(baseFrame);
+        if (existing != nullptr && existing->language() == languageBytes &&
+            existing->description() == description && static_cast<jint>(existing->type()) == contentType) {
+            tag->removeFrame(existing);
+        }
+    }
+
+    auto *frame = new TagLib::ID3v2::SynchronizedLyricsFrame(TagLib::String::UTF8);
+    frame->setLanguage(languageBytes);
+    frame->setDescription(description);
+    frame->setType(static_cast<TagLib::ID3v2::SynchronizedLyricsFrame::Type>(contentType));
+    frame->setTimestampFormat(static_cast<TagLib::ID3v2::SynchronizedLyricsFrame::TimestampFormat>(timestampFormat));
+    frame->setTextEncoding(TagLib::String::UTF8);
+    frame->setSynchedText(entries);
+    tag->addFrame(frame);
+
+    return file.save(TagLib::MPEG::File::ID3v2, TagLib::File::StripNone,
+                     TagLib::ID3v2::v4, TagLib::File::DoNotDuplicate) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_simplecityapps_ktaglib_KTagLib_getSynchronizedLyrics(JNIEnv *env, jclass clazz,
+        jint file_descriptor, jstring filename) {
+    return guarded(env, "getSynchronizedLyrics", (jobject) nullptr,
+                   [&] { return getSynchronizedLyrics(env, file_descriptor, filename); });
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_simplecityapps_ktaglib_KTagLib_writeSynchronizedLyrics(JNIEnv *env, jclass clazz,
+        jint file_descriptor, jobject lyrics, jstring filename) {
+    return guarded(env, "writeSynchronizedLyrics", (jboolean) JNI_FALSE,
+                   [&] { return writeSynchronizedLyrics(env, file_descriptor, lyrics, filename); });
 }
 
 static jbyteArray getArtwork(JNIEnv *env, jint file_descriptor, jstring filename) {

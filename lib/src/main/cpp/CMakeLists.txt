@@ -37,4 +37,6 @@ target_include_directories(ktaglib PUBLIC
         "../../../../taglib/taglib/flac"
         "../../../../taglib/taglib/ogg"
         "../../../../taglib/taglib/ogg/opus"
+        "../../../../taglib/taglib/mpeg"
+        "../../../../taglib/taglib/mpeg/id3v2"
         "../../../../taglib/taglib/toolkit")

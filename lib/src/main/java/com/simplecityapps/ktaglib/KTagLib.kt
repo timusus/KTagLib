@@ -71,6 +71,25 @@ class KTagLib {
     external fun writeMetadata(fileDescriptor: Int, properties: Map<String, List<String>>, filename: String? = null): Boolean
 
     /**
+     * Reads every ID3v2 SYLT frame from an MPEG audio file.
+     *
+     * A non-null empty list means the file was recognized but contains no synchronized lyrics.
+     * Returns null when the file cannot be read or is not an MPEG audio file.
+     */
+    external fun getSynchronizedLyrics(fileDescriptor: Int, filename: String? = null): List<SynchronizedLyrics>?
+
+    /**
+     * Replaces the SYLT frame matching [lyrics]' language, description and content type, or adds
+     * it when no matching frame exists. Other SYLT frames and unrelated ID3v2 frames are preserved.
+     * Supported for MPEG audio files (normally MP3).
+     */
+    external fun writeSynchronizedLyrics(
+        fileDescriptor: Int,
+        lyrics: SynchronizedLyrics,
+        filename: String? = null,
+    ): Boolean
+
+    /**
      * Returns a [ByteArray] representing the artwork for the file located at File Descriptor [fileDescriptor], or null if no artwork can be found.
      *
      * @param fileDescriptor File descriptor. Still owned by the caller, who must close it (see
